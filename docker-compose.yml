@@ -4,6 +4,7 @@ services:
     image: ghcr.io/vert-sh/vertd:latest
     build: .
     environment:
+      - VERTD_AUTH_TOKEN=${VERTD_AUTH_TOKEN}
       - WEBHOOK_URL=${WEBHOOK_URL}
       - WEBHOOK_PINGS=${WEBHOOK_PINGS}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}

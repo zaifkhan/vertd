@@ -7,6 +7,7 @@ use job::{Job, ProgressUpdate};
 use log::error;
 use log::info;
 use speed::ConversionSpeed;
+use tokio::fs;
 use tokio::io::AsyncBufReadExt as _;
 use tokio::io::BufReader;
 use tokio::process::Command;
@@ -16,6 +17,25 @@ pub mod format;
 pub mod gpu;
 pub mod job;
 pub mod speed;
+
+/// Scans /dev/dri/ for the lowest-numbered renderD* device; falls back to renderD128.
+async fn find_vaapi_device() -> String {
+    if let Ok(mut entries) = fs::read_dir("/dev/dri").await {
+        let mut render_devices: Vec<String> = Vec::new();
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("renderD") {
+                render_devices.push(entry.path().to_string_lossy().into_owned());
+            }
+        }
+        // Sort so renderD128 comes before renderD129, etc.
+        render_devices.sort();
+        if let Some(device) = render_devices.into_iter().next() {
+            return device;
+        }
+    }
+    "/dev/dri/renderD128".to_string()
+}
 
 pub struct Converter {
     pub conversion: Conversion,
@@ -55,30 +75,78 @@ impl Converter {
             .conversion
             .to_args(&self.speed, gpu, bitrate, fps, job)
             .await?;
-        let args = args.iter().map(|s| s.as_str()).collect::<Vec<&str>>();
-        let args = args.as_slice();
-        let gpu_args = gpu.hwaccel_args(vaapi_device_path);
-        let gpu_args_refs: Vec<&str> = gpu_args.iter().map(|s| s.as_str()).collect();
 
-        let metadata_args: &[&str] = if self.keep_metadata {
-            &["-map_metadata", "0", "-map_chapters", "0"]
+        // Detect whether to_args selected a vaapi encoder (e.g. "h264_vaapi")
+        let uses_vaapi = args
+            .windows(2)
+            .any(|w| w[0] == "-c:v" && w[1].contains("vaapi"));
+
+        let metadata_args: Vec<String> = if self.keep_metadata {
+            vec![
+                "-map_metadata".into(), "0".into(),
+                "-map_chapters".into(), "0".into(),
+            ]
         } else {
-            &["-map_metadata", "-1", "-map_chapters", "-1"]
+            vec![
+                "-map_metadata".into(), "-1".into(),
+                "-map_chapters".into(), "-1".into(),
+            ]
         };
 
-        let command = &[
-            &["-hide_banner", "-loglevel", "error", "-progress", "pipe:1"][..],
-            &gpu_args_refs[..],
-            &["-i", &input_filename],
-            args,
-            metadata_args,
-            &[&output_filename],
-        ]
-        .concat();
-        let command = command
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<String>>();
+        let base: Vec<String> = vec![
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-progress".into(),
+            "pipe:1".into(),
+        ];
+
+        let command: Vec<String> = if uses_vaapi {
+            // Software decode → CPU frames → hwupload → GPU vaapi frames → encode.
+            // Unlike -hwaccel vaapi, this works for any input format because it
+            // does not require a vaapi-capable decoder for the input container.
+            let device = vaapi_device_path
+                .map(|s| s.to_string())
+                .unwrap_or(find_vaapi_device().await);
+            // Merge hwupload,scale_vaapi into any -vf already present in args (e.g.
+            // the scale=160:-1 added for very narrow inputs), so we don't emit two
+            // conflicting -vf options.
+            let upload_chain = "hwupload,scale_vaapi=format=nv12";
+            let mut encoding_args = args.clone();
+            if let Some(pos) = encoding_args.iter().position(|a| a == "-vf") {
+                let existing = encoding_args[pos + 1].clone();
+                encoding_args[pos + 1] = format!("{},{}", existing, upload_chain);
+            } else {
+                encoding_args.extend(["-vf".into(), upload_chain.into()]);
+            }
+            [
+                base,
+                vec![
+                    "-init_hw_device".into(),
+                    format!("vaapi=hwdevice:{}", device),
+                    "-filter_hw_device".into(),
+                    "hwdevice".into(),
+                    "-i".into(),
+                    input_filename.clone(),
+                ],
+                encoding_args,
+                metadata_args,
+                vec![output_filename.clone()],
+            ]
+            .concat()
+        } else {
+            // Non-vaapi encoders (nvenc/cuda, qsv, software): delegate hwaccel
+            // argument generation to gpu.hwaccel_args() as before.
+            [
+                base,
+                gpu.hwaccel_args(vaapi_device_path),
+                vec!["-i".into(), input_filename.clone()],
+                args,
+                metadata_args,
+                vec![output_filename.clone()],
+            ]
+            .concat()
+        };
 
         info!("running 'ffmpeg {}'", command.join(" "));
 

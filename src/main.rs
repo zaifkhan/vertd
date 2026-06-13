@@ -214,6 +214,11 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => return Err(e.into()),
     }
 
-    start_http().await?;
+    // Fail fast: a missing token means the server would accept all requests unauthenticated
+    let auth_token = std::env::var("VERTD_AUTH_TOKEN")
+        .expect("FATAL: VERTD_AUTH_TOKEN environment variable must be set for security.");
+    info!("VERTD_AUTH_TOKEN is set — server will require authentication on protected endpoints.");
+
+    start_http(auth_token).await?;
     Ok(())
 }

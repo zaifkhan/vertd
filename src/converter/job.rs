@@ -96,9 +96,9 @@ impl Job {
                 "error",
                 "-select_streams",
                 "v:0",
-                "-count_packets",
+                "-count_frames",
                 "-show_entries",
-                "stream=nb_read_packets",
+                "stream=nb_read_frames",
                 "-of",
                 "csv=p=0",
                 &path,
@@ -148,13 +148,13 @@ impl Job {
         let fps = if fps.len() == 1 {
             fps[0].parse::<u32>()?
         } else if fps.len() == 2 {
-            let numerator = fps[0].parse::<u32>()?;
-            let denominator = fps[1].parse::<u32>()?;
-            (numerator as f64 / denominator as f64).round() as u32
+            let numerator = fps[0].parse::<f64>()?;
+            let denominator = fps[1].parse::<f64>()?;
+            if denominator == 0.0 { 0 } else { (numerator / denominator).round() as u32 }
         } else if fps.len() == 3 {
-            let numerator = fps[0].parse::<u32>()?;
-            let denominator = fps[2].parse::<u32>()?;
-            (numerator as f64 / denominator as f64).round() as u32
+            let numerator = fps[0].parse::<f64>()?;
+            let denominator = fps[2].parse::<f64>()?;
+            if denominator == 0.0 { 0 } else { (numerator / denominator).round() as u32 }
         } else {
             return Err(anyhow::anyhow!("failed to parse fps"));
         };

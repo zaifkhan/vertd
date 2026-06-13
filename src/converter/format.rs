@@ -103,10 +103,12 @@ impl Conversion {
                 let is_4k = width >= 3840 || height >= 2160;
                 let pix_fmt = job.pix_fmt().await?;
 
-                // convert to 8bit if 10bit (h264_nvenc does not support 10bit)
-                // could probably use h265 instead?
+                // hardware encoders require yuv420p — also catches 10-bit sources which
+                // h264_nvenc/vaapi/qsv cannot encode natively
                 let is_10bit = pix_fmt.contains("10le") || pix_fmt.contains("10be");
-                if is_10bit {
+                let is_hw_encoder =
+                    encoder.contains("vaapi") || encoder.contains("nvenc") || encoder.contains("qsv");
+                if is_10bit || is_hw_encoder {
                     args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
                 }
 
@@ -166,12 +168,24 @@ impl Conversion {
                 ]
             }
 
-            ConverterFormat::NUT | ConverterFormat::AVI => vec![
+            ConverterFormat::NUT => vec![
                 "-c:v".to_string(),
                 "mpeg4".to_string(),
                 "-c:a".to_string(),
                 "libmp3lame".to_string(),
             ],
+
+            ConverterFormat::AVI => {
+                let encoder = self
+                    .accelerated_or_default_codec(gpu, &["mpeg4", "h264"], "mpeg4")
+                    .await;
+                vec![
+                    "-c:v".to_string(),
+                    encoder,
+                    "-c:a".to_string(),
+                    "libmp3lame".to_string(),
+                ]
+            }
 
             ConverterFormat::MPEG | ConverterFormat::MPG | ConverterFormat::VOB => {
                 let encoder = self

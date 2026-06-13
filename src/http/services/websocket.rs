@@ -4,7 +4,7 @@ use actix_web::{get, rt, web, Error, HttpRequest, HttpResponse};
 use actix_ws::AggregatedMessage;
 use discord_webhook2::{message, webhook::DiscordWebhook};
 use futures_util::StreamExt as _;
-use log::error;
+use log::{error, warn};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use uuid::Uuid;
@@ -356,7 +356,13 @@ async fn handle_job_failure(
     to: String,
     logs: String,
 ) -> anyhow::Result<()> {
-    let client_url = std::env::var("WEBHOOK_URL")?;
+    let client_url = match std::env::var("WEBHOOK_URL") {
+        Ok(url) if !url.is_empty() => url,
+        _ => {
+            warn!("WEBHOOK_URL not set — skipping failure notification for job {}", job_id);
+            return Ok(());
+        }
+    };
     let mentions = std::env::var("WEBHOOK_PINGS").unwrap_or_else(|_| "".to_string());
 
     let mut files = BTreeMap::new();
